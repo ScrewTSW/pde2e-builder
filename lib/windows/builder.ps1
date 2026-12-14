@@ -308,17 +308,33 @@ if (Test-Path -Path "podman-desktop") {
     write-host "Removing older podman-desktop github repo"
     Remove-Item -Recurse -Force -Path "podman-desktop"
 }
-# Clone the GitHub repository and switch to the specified branch
+# Clone the GitHub repository and switch to the specified branch.
+# The podman-desktop repo is large; full clones over flaky VM egress die mid-transfer
+# (e.g. "RPC failed; curl 56"), so use a shallow single-branch clone
+# (--branch accepts both branch names and tags) and retry a few times before giving up.
 $repositoryURL ="https://github.com/$fork/podman-desktop.git"
 write-host "Checking out" $repositoryURL
-git clone $repositoryURL
+$cloneOk = $false
+for ($attempt = 1; $attempt -le 3; $attempt++) {
+    if (Test-Path -Path "podman-desktop") {
+        write-host "Removing older podman-desktop github repo"
+        Remove-Item -Recurse -Force -Path "podman-desktop"
+    }
+    git clone --depth 1 --single-branch --branch $branch $repositoryURL
+    if ($LASTEXITCODE -eq 0 -and (Test-Path -Path "podman-desktop")) {
+        $cloneOk = $true
+        break
+    }
+    if ($attempt -lt 3) {
+        write-host "Clone attempt $attempt failed (exit code $LASTEXITCODE), retrying in 15s"
+        Start-Sleep -Seconds 15
+    }
+}
+if (-not $cloneOk) {
+    throw "git clone of $repositoryURL (branch $branch) failed after 3 attempts"
+}
 write-host "checking out into podman-desktop"
 cd podman-desktop
-# Fetch all so we can either checkout to a branch or tag
-write-host "Fetch all refs"
-git fetch --all
-write-host "checking out branch: $branch"
-git checkout $branch
 
 ## Pnpm INSTALL AND BUILD PART
 $thisDir=Get-Location
@@ -346,7 +362,8 @@ if (Test-Path -Path "$expectedFilePath\$oldFileName" -PathType Leaf) {
     "$absolutePath" | Out-File -FilePath $outputFile -NoNewline
 } else {
     Write-Host "The file does not exist."
-    cd "$workingDir\$resultsFolder"
-    "Error compiling and building the podman desktop output binary" | Out-File -FilePath $outputFile
+    # Fail the build instead of writing an error string into the results file,
+    # so the container exits non-zero and the CI step can surface the failure.
+    throw "Podman Desktop binary was not produced at '$expectedFilePath' - the build failed"
 }
 write-host "Script finished..."
